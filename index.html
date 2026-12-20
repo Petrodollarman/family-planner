@@ -651,7 +651,7 @@ function project(d){
     let taxOnDrawdown=0;
     // 現金がマイナスの場合、金融資産から取り崩す
     if(cashR<0&&totalInv>0){
-      const needed=Math.min(-cashR,totalInv);
+      const needed=-cashR;
       // 税後手取り合計を求めるための有効額（NISA=額面、課税=税引後）
       const effectiveTotal=invests.reduce((s,i)=>{
         const gainRatio=i.cur>0?Math.max(0,(i.cur-i.costBasis)/i.cur):0;
@@ -667,8 +667,10 @@ function project(d){
       });
       const grossSold=totalInv*r;
       drawdown=Math.round(grossSold-taxOnDrawdown); // 手取り額
-      cashR=0;
-      cash=0;
+      /* 全資産を売却しても足りない分は現金マイナスとして繰り越す */
+      const shortfallLeft=r>=1?Math.max(0,needed-(grossSold-taxOnDrawdown)):0;
+      cashR=shortfallLeft>0?-Math.round(shortfallLeft):0;
+      cash=cashR;
     }
     taxOnDrawdown=Math.round(taxOnDrawdown);
     const totalInvAfter=Math.round(invests.reduce((s,i)=>s+i.cur,0));
