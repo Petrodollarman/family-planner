@@ -171,7 +171,7 @@ input,select,textarea{font-size:16px!important}
 const {useState,useEffect,useMemo,useRef,useCallback}=React;
 const CY=new Date().getFullYear();
 const STORE="fp_v5";
-const APP_VERSION="v1.0.5";
+const APP_VERSION="v1.0.6";
 const APP_UPDATED_AT="2026年12月20日";
 const N=v=>parseFloat(v)||0;
 
@@ -2354,6 +2354,26 @@ function RefModal({type,onClose}){
   );
 }
 
+/* ── プランデータの正規化（バックアップ復元用・旧データ互換） ── */
+function normalizePlanData(p){
+  const toPoints=ranges=>{if(!ranges||!ranges.length)return null;return ranges.map(r=>({id:r.id,age:r.fromAge,amount:r.amount}));};
+  const myPts=p.incomePoints||(p.incomeRanges?toPoints(p.incomeRanges):null)||DEF.incomePoints;
+  const spPts=p.spouseIncomePoints||(p.spouseIncomeRanges?toPoints(p.spouseIncomeRanges):null)||DEF.spouseIncomePoints;
+  const defaultCosts={};EDU_STAGES.forEach(s=>defaultCosts[s.id]=s.def);
+  const children=(p.children||DEF.children).map(c=>({...c,costs:{...defaultCosts,...(c.costs||{})}}));
+  const myPenM=(p.myPensionMonthly===120||p.myPensionMonthly===undefined)?0:(p.myPensionMonthly||0);
+  const spPenM=(p.spousePensionMonthly===60||p.spousePensionMonthly===undefined)?0:(p.spousePensionMonthly||0);
+  return{...DEF,...p,actuals:p.actuals||{},
+    invest:(p.invest||DEF.invest).map(i=>({taxType:'nisa',...i})),
+    incomePoints:myPts,spouseIncomePoints:spPts,children,
+    expenseRanges:p.expenseRanges||DEF.expenseRanges,
+    housingExtras:p.housingExtras||DEF.housingExtras,
+    mySavings:p.mySavings??p.savings??DEF.mySavings,
+    spouseSavings:p.spouseSavings??DEF.spouseSavings,
+    myPensionAge:p.myPensionAge||DEF.myPensionAge,myPensionMonthly:myPenM,
+    spousePensionAge:p.spousePensionAge||DEF.spousePensionAge,spousePensionMonthly:spPenM};
+}
+
 /* ── メインApp ── */
 function App(){
   const[d,setD]=useState(()=>{
@@ -2603,7 +2623,16 @@ function App(){
   /* データ保存（JSON） */
   const doExport=async(fileName)=>{
     const name=fileName.endsWith('.json')?fileName:fileName+'.json';
-    const json=JSON.stringify(d,null,2);
+    /* 全プランをまとめて保存（現在のプランは画面上の最新値を使う） */
+    const planList=plans.map(pl=>{
+      let data=null;
+      if(pl.id===activePlan)data=d;
+      else{try{const s=localStorage.getItem(STORE+'_'+pl.id);if(s)data=JSON.parse(s);}catch{}}
+      return{id:pl.id,name:pl.name,color:pl.color,data:data||DEF};
+    });
+    const payload={format:'family-planner-backup',version:2,appVersion:APP_VERSION,
+      exportedAt:new Date().toISOString(),activePlan,plans:planList};
+    const json=JSON.stringify(payload,null,2);
     const blob=new Blob([json],{type:'application/json'});
     if(window.showSaveFilePicker){
       try{
@@ -2666,6 +2695,28 @@ function App(){
       reader.onload=ev=>{
         try{
           const parsed=JSON.parse(ev.target.result);
+          /* 複数プラン形式のバックアップ：全プランを復元 */
+          if(parsed&&parsed.format==='family-planner-backup'&&Array.isArray(parsed.plans)){
+            const incoming=parsed.plans.filter(x=>x&&x.id&&x.data);
+            if(!incoming.length){alert('バックアップにプランが含まれていません');return;}
+            const names=incoming.map(x=>x.name||'プラン').join('、');
+            if(!window.confirm(`バックアップには${incoming.length}件のプラン（${names}）が含まれています。\n現在のプランをすべてこの内容に置き換えて読み込みます。よろしいですか？`))return;
+            plans.forEach(pl=>{try{localStorage.removeItem(STORE+'_'+pl.id);}catch{}});
+            const newPlans=incoming.map((x,i)=>({id:String(x.id),name:x.name||`プラン${i+1}`,color:x.color||PLAN_COLORS[i%PLAN_COLORS.length]}));
+            const normalized={};
+            incoming.forEach(x=>{
+              const nd=normalizePlanData(x.data);
+              normalized[String(x.id)]=nd;
+              try{localStorage.setItem(STORE+'_'+x.id,JSON.stringify(nd));}catch{}
+            });
+            const act=newPlans.find(p=>p.id===String(parsed.activePlan))||newPlans[0];
+            savePlans(newPlans);
+            setD(normalized[act.id]);
+            setActivePlan(act.id);
+            alert(`${newPlans.length}件のプランを読み込みました`);
+            return;
+          }
+          /* 旧形式（1プランのみ）のバックアップ：現在のプランに読み込む */
           const toPoints=ranges=>{if(!ranges||!ranges.length)return null;return ranges.map(r=>({id:r.id,age:r.fromAge,amount:r.amount}));};
           const myPoints=parsed.incomePoints||(parsed.incomeRanges?toPoints(parsed.incomeRanges):null)||DEF.incomePoints;
           const spPoints=parsed.spouseIncomePoints||(parsed.spouseIncomeRanges?toPoints(parsed.spouseIncomeRanges):null)||DEF.spouseIncomePoints;
@@ -2697,11 +2748,11 @@ function App(){
       E('div',{style:{background:'var(--bg)',borderRadius:14,padding:'24px 24px',
         width:'100%',maxWidth:380,boxShadow:'0 8px 32px rgba(0,0,0,.2)'}},
         E('div',{style:{fontSize:14,fontWeight:700,color:'var(--txt)',marginBottom:6}},
-          saveMode==='default'?'🏠 デフォルトとして保存':'💾 このプランをバックアップ'),
+          saveMode==='default'?'🏠 デフォルトとして保存':'💾 すべてのプランをバックアップ'),
         E('div',{style:{fontSize:12,color:'var(--txt3)',marginBottom:16,lineHeight:1.6}},
           saveMode==='default'
             ?'現在の入力内容をHTMLに埋め込んで保存します。次回このファイルを開いた時から自動的に表示されます。'
-            :'このプランの設定データをJSONファイルで保存します。機種変更やブラウザのデータ削除に備え、「バックアップを読み込む」から復元できます。'
+            :`作成済みの全${plans.length}プランの設定データをJSONファイルで保存します。機種変更やブラウザのデータ削除に備え、「バックアップを読み込む」から復元できます。`
         ),
         E('div',{style:{fontSize:11,color:'var(--txt2)',marginBottom:4}},'ファイル名'),
         E('input',{
